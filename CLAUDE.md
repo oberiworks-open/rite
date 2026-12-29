@@ -928,7 +928,11 @@ redundant. Their history is in git if it is ever wanted again.
   images in `icon.ico` (48, 64 and 256 from app-icon.svg; every image
   stored as PNG, as Tauri writes it: ImageMagick stores them
   uncompressed, 300 KB instead of 24). It is also the favicon,
-  `pages/logo/icon.svg`. The
+  `pages/logo/icon.svg`. **On macOS riteui sets its own Dock icon**
+  (ticket 400, `dock_icon.rs`: it's a bare program, not an app bundle) from
+  `icons/dock.png`, which `cargo tauri icon` doesn't make: `magick
+  icons/icon.png -resize 412x412 -background none -gravity center -extent
+  512x512 -strip PNG32:icons/dock.png`. The
   feature list is in three places that should agree: the README's
   Features, the site, and agile-md-documents' `docs/FEATURES.md`.
 - `Board::locate()` resolves the board as `$(git rev-parse --show-toplevel)/${RITE_DIR:-tasks}`,

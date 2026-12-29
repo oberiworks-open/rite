@@ -7,6 +7,8 @@
 mod boards;
 #[cfg(windows)]
 pub mod console;
+#[cfg(target_os = "macos")]
+mod dock_icon;
 mod documents;
 mod exe_watch;
 mod speech;
@@ -3369,6 +3371,11 @@ pub fn run() {
             set_editor_command,
             open_in_editor,
         ])
+        .setup(|_app| {
+            #[cfg(target_os = "macos")]
+            dock_icon::set();
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running riteui");
 }
