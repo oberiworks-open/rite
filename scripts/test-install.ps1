@@ -105,6 +105,13 @@ Check 'the amd.exe copy follows: the update, then the rollback (ticket 311)' {
     $copy = Join-Path $dir 'amd.exe'
     (& $copy --version 2>$null) -eq (& $rite --version) -and (& $copy --version 2>$null) -ne 'rite 9.9.9'
 }
+Check 'rite update --rollback works run as the installed rite.exe, which is running (ticket 437)' {
+    Copy-Item -LiteralPath (Join-Path $fake 'rite.exe') -Destination "$rite.previous"
+    $out = & $rite update --rollback 2>&1 | Out-String
+    Write-Host $out.Trim()
+    $LASTEXITCODE -eq 0 -and (& $rite --version) -eq 'rite 9.9.9' -and
+        -not (Test-Path -LiteralPath "$rite.previous")
+}
 Remove-Item Env:\AMD_UPDATE_RELEASES
 
 Write-Host 'install.ps1 again, over the install:'
