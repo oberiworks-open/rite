@@ -418,8 +418,7 @@ fn apply_one(
         let live = dir.join(file_name(bin));
         let previous = dir.join(format!("{}.previous", file_name(bin)));
         if live.exists() {
-            fs::rename(&live, &previous)
-                .with_context(|| format!("keeping {} as {}", live.display(), previous.display()))?;
+            keep_previous(&live, &previous)?;
         }
         if let Err(err) = fs::rename(tmp, &live) {
             // Put the old one back: a failure here must leave it working.
@@ -431,6 +430,37 @@ fn apply_one(
     refresh_old_copies(dir);
     progress(Step::Installed(version));
     Ok(())
+}
+
+/// Renames `live` to `previous`. On Windows a `previous` that is still
+/// running (a riteui open across two updates) can't be replaced, so it is
+/// moved aside first (ticket 440).
+fn keep_previous(live: &Path, previous: &Path) -> Result<()> {
+    let keeping = || format!("keeping {} as {}", live.display(), previous.display());
+    let Err(err) = fs::rename(live, previous) else {
+        return Ok(());
+    };
+    if !cfg!(windows) || !previous.exists() {
+        return Err(err).with_context(keeping);
+    }
+    fs::rename(previous, spare_name(live)).with_context(keeping)?;
+    fs::rename(live, previous).with_context(keeping)
+}
+
+/// A free name to move a program beside `live` to: `<live>.old`, which
+/// install.ps1 uses and the uninstaller removes, or `<live>.old-<pid>`
+/// (removed too) while a running program holds `.old`.
+fn spare_name(live: &Path) -> PathBuf {
+    let beside = |suffix: String| {
+        let mut name = live.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let old = beside(".old".to_string());
+    if fs::remove_file(&old).is_err() && old.exists() {
+        return beside(format!(".old-{}", std::process::id()));
+    }
+    old
 }
 
 /// BYTES' SHA-256 as lowercase hex, the form GitHub's `digest` gives. sha2
@@ -517,15 +547,7 @@ fn put_back(previous: &Path, live: &Path) -> Result<()> {
     if !cfg!(windows) || !live.exists() {
         return fs::rename(previous, live).with_context(restoring);
     }
-    let beside = |suffix: String| {
-        let mut name = live.as_os_str().to_owned();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
-    let mut aside = beside(".old".to_string());
-    if fs::remove_file(&aside).is_err() && aside.exists() {
-        aside = beside(format!(".old-{}", std::process::id()));
-    }
+    let aside = spare_name(live);
     fs::rename(live, &aside).with_context(|| format!("moving {} aside", live.display()))?;
     if let Err(err) = fs::rename(previous, live) {
         // Put it back: a failure here must leave it working.

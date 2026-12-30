@@ -261,8 +261,11 @@ try {
         $old = "$dest.old"
         # Windows won't overwrite a running .exe but will rename it: the old
         # one goes aside, keeps running until it exits, and the next launch
-        # gets the new one. A leftover .old from last time goes first.
+        # gets the new one. A leftover .old from last time goes first; one
+        # still running (a riteui open since an earlier install) can't, so
+        # this one goes to .old-<pid> instead (ticket 440).
         Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $old) { $old = "$dest.old-$PID" }
         if (Test-Path -LiteralPath $dest) {
             if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $dest }) {
                 $restart += $name
