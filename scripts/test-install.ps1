@@ -113,13 +113,22 @@ Check 'rite update --rollback works run as the installed rite.exe, which is runn
     $LASTEXITCODE -eq 0 -and (& $rite --version) -eq 'rite 9.9.9' -and
         -not (Test-Path -LiteralPath "$rite.previous")
 }
-Check 'rite update --rollback works while a running program holds rite.exe.old (ticket 437)' {
-    # ping stands in for one started before an install moved it to .old.
-    # Started as an .exe and then renamed, as happens to a real one.
+# A program still running from PATH: ping, started as an .exe and renamed,
+# as happens to a real one.
+function Hold([string]$path) {
     $stand = Join-Path $dir 'held.exe'
     Copy-Item -LiteralPath "$env:SystemRoot\System32\ping.exe" -Destination $stand
-    $held = Start-Process -FilePath $stand -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
-    Move-Item -LiteralPath $stand -Destination "$rite.old" -Force
+    $process = Start-Process -FilePath $stand -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+    Move-Item -LiteralPath $stand -Destination $path -Force
+    $process
+}
+function Release($process) {
+    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    $process.WaitForExit()
+}
+Check 'rite update --rollback works while a running program holds rite.exe.old (ticket 437)' {
+    # ping stands in for one started before an install moved it to .old.
+    $held = Hold "$rite.old"
     try {
         # Back to the real rite, which can roll back; then it does.
         Copy-Item -LiteralPath $rite -Destination (Join-Path $work 'pretend.exe') -Force
@@ -128,16 +137,29 @@ Check 'rite update --rollback works while a running program holds rite.exe.old (
         $out = & $rite update --rollback 2>&1 | Out-String
         Write-Host $out.Trim()
         $LASTEXITCODE -eq 0 -and (& $rite --version) -eq 'rite 9.9.9' -and -not $held.HasExited
-    } finally {
-        Stop-Process -Id $held.Id -Force -ErrorAction SilentlyContinue
-        $held.WaitForExit()
-    }
+    } finally { Release $held }
+}
+Check 'rite update works while a running program holds rite.exe.previous (ticket 440)' {
+    Copy-Item -LiteralPath (Join-Path $work 'real-rite.exe') -Destination $rite -Force
+    $held = Hold "$rite.previous"
+    try {
+        $out = & $rite update 2>&1 | Out-String
+        Write-Host $out.Trim()
+        $LASTEXITCODE -eq 0 -and (& $rite --version) -eq 'rite 9.9.9' -and -not $held.HasExited
+    } finally { Release $held }
 }
 Remove-Item Env:\AMD_UPDATE_RELEASES
 
 Write-Host 'install.ps1 again, over the install:'
 & (Join-Path $root 'install.ps1') -Dir $dir -Zip $zip
 Check 'the PATH has the folder once' { @((UserPath) | Where-Object { $_ -eq $dir }).Count -eq 1 }
+Check 'install.ps1 works while a running program holds rite.exe.old (ticket 440)' {
+    $held = Hold "$rite.old"
+    try {
+        & (Join-Path $root 'install.ps1') -Dir $dir -Zip $zip
+        (& $rite --version) -match '^rite ' -and (& $rite --version) -ne 'rite 9.9.9' -and -not $held.HasExited
+    } finally { Release $held }
+}
 
 Write-Host 'rite-uninstall.ps1:'
 & $uninstaller -Yes
