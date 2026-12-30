@@ -106,11 +106,29 @@ Check 'the amd.exe copy follows: the update, then the rollback (ticket 311)' {
     (& $copy --version 2>$null) -eq (& $rite --version) -and (& $copy --version 2>$null) -ne 'rite 9.9.9'
 }
 Check 'rite update --rollback works run as the installed rite.exe, which is running (ticket 437)' {
+    Copy-Item -LiteralPath $rite -Destination (Join-Path $work 'real-rite.exe') -Force
     Copy-Item -LiteralPath (Join-Path $fake 'rite.exe') -Destination "$rite.previous"
     $out = & $rite update --rollback 2>&1 | Out-String
     Write-Host $out.Trim()
     $LASTEXITCODE -eq 0 -and (& $rite --version) -eq 'rite 9.9.9' -and
         -not (Test-Path -LiteralPath "$rite.previous")
+}
+Check 'rite update --rollback works while a running program holds rite.exe.old (ticket 437)' {
+    # ping stands in for one started before an install moved it to .old.
+    Copy-Item -LiteralPath "$env:SystemRoot\System32\ping.exe" -Destination "$rite.old" -Force
+    $held = Start-Process -FilePath "$rite.old" -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+    try {
+        # Back to the real rite, which can roll back; then it does.
+        Copy-Item -LiteralPath $rite -Destination (Join-Path $work 'pretend.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $work 'real-rite.exe') -Destination $rite -Force
+        Copy-Item -LiteralPath (Join-Path $work 'pretend.exe') -Destination "$rite.previous" -Force
+        $out = & $rite update --rollback 2>&1 | Out-String
+        Write-Host $out.Trim()
+        $LASTEXITCODE -eq 0 -and (& $rite --version) -eq 'rite 9.9.9' -and -not $held.HasExited
+    } finally {
+        Stop-Process -Id $held.Id -Force -ErrorAction SilentlyContinue
+        $held.WaitForExit()
+    }
 }
 Remove-Item Env:\AMD_UPDATE_RELEASES
 

@@ -509,16 +509,23 @@ fn version_output(bin: &Path) -> std::io::Result<Output> {
 /// and `live` is the `rite` doing the rollback (ticket 437), but it will
 /// rename one: `live` is moved aside first, under the `.old` name install.ps1
 /// uses and the uninstaller removes. One still running stays there until
-/// the next rollback or install clears it.
+/// the next rollback or install clears it. If `.old` is itself held by a
+/// program still running (a riteui open since before an install), the live
+/// one goes to `.old-<pid>` instead, which the uninstaller removes too.
 fn put_back(previous: &Path, live: &Path) -> Result<()> {
     let restoring = || format!("restoring {}", previous.display());
     if !cfg!(windows) || !live.exists() {
         return fs::rename(previous, live).with_context(restoring);
     }
-    let mut aside = live.as_os_str().to_owned();
-    aside.push(".old");
-    let aside = PathBuf::from(aside);
-    let _ = fs::remove_file(&aside);
+    let beside = |suffix: String| {
+        let mut name = live.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let mut aside = beside(".old".to_string());
+    if fs::remove_file(&aside).is_err() && aside.exists() {
+        aside = beside(format!(".old-{}", std::process::id()));
+    }
     fs::rename(live, &aside).with_context(|| format!("moving {} aside", live.display()))?;
     if let Err(err) = fs::rename(previous, live) {
         // Put it back: a failure here must leave it working.
