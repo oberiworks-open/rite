@@ -89,6 +89,9 @@ foreach ($name in 'rite', 'riteui', 'amd', 'amdui') {
             Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         }
     }
+    # What a rollback moved aside while .old was in use (ticket 437).
+    Get-ChildItem -LiteralPath $Bin -Filter "$name.exe.old-*" -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
 }
 if ($running.Count -gt 0) {
     Write-Host "Couldn't remove $($running -join ' and '): close riteui (and any rite running), then uninstall again." -ForegroundColor Yellow

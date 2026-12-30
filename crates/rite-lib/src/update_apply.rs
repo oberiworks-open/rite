@@ -505,6 +505,37 @@ fn version_output(bin: &Path) -> std::io::Result<Output> {
     }
 }
 
+/// Renames `previous` over `live`. Windows won't replace a running program,
+/// and `live` is the `rite` doing the rollback (ticket 437), but it will
+/// rename one: `live` is moved aside first, under the `.old` name install.ps1
+/// uses and the uninstaller removes. One still running stays there until
+/// the next rollback or install clears it. If `.old` is itself held by a
+/// program still running (a riteui open since before an install), the live
+/// one goes to `.old-<pid>` instead, which the uninstaller removes too.
+fn put_back(previous: &Path, live: &Path) -> Result<()> {
+    let restoring = || format!("restoring {}", previous.display());
+    if !cfg!(windows) || !live.exists() {
+        return fs::rename(previous, live).with_context(restoring);
+    }
+    let beside = |suffix: String| {
+        let mut name = live.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let mut aside = beside(".old".to_string());
+    if fs::remove_file(&aside).is_err() && aside.exists() {
+        aside = beside(format!(".old-{}", std::process::id()));
+    }
+    fs::rename(live, &aside).with_context(|| format!("moving {} aside", live.display()))?;
+    if let Err(err) = fs::rename(previous, live) {
+        // Put it back: a failure here must leave it working.
+        let _ = fs::rename(&aside, live);
+        return Err(err).with_context(restoring);
+    }
+    let _ = fs::remove_file(&aside);
+    Ok(())
+}
+
 /// Puts the previous `rite` and `riteui` back (`rite update --rollback`),
 /// returning which. The rolled-back-from ones are removed.
 pub fn rollback(dir: &Path) -> Result<Vec<String>> {
@@ -512,8 +543,7 @@ pub fn rollback(dir: &Path) -> Result<Vec<String>> {
     for bin in BINARIES {
         let previous = dir.join(format!("{}.previous", file_name(bin)));
         if previous.exists() {
-            fs::rename(&previous, dir.join(file_name(bin)))
-                .with_context(|| format!("restoring {}", previous.display()))?;
+            put_back(&previous, &dir.join(file_name(bin)))?;
             restored.push(bin.to_string());
         }
     }
@@ -525,8 +555,7 @@ pub fn rollback(dir: &Path) -> Result<Vec<String>> {
         for (old, new) in OLD_NAMES {
             let previous = dir.join(format!("{}.previous", file_name(old)));
             if previous.exists() {
-                fs::rename(&previous, dir.join(file_name(old)))
-                    .with_context(|| format!("restoring {}", previous.display()))?;
+                put_back(&previous, &dir.join(file_name(old)))?;
                 let _ = fs::remove_file(dir.join(file_name(new)));
                 restored.push(old.to_string());
             }
