@@ -192,7 +192,11 @@ curl -fsSL https://raw.githubusercontent.com/oberiworks-open/rite/v5/install.sh 
 
 That installs two commands, **`rite`** (the command line) and **`riteui`**
 (the desktop board), into `/usr/local/bin` when it can, otherwise `~/bin`,
-and on Linux adds the board to your application menu. To choose the folder
+and on Linux adds the board to your application menu. If that folder isn't on
+your PATH (`~/bin` on a Mac, usually), the installer adds it in your shell's
+startup file (zsh, bash or fish): open a new terminal before running `rite`.
+`--no-modify-path` leaves those files alone, and uninstalling takes the line
+out again. To choose the folder
 or pin a version, pass them after `bash -s --`:
 
 ```bash

@@ -3155,6 +3155,40 @@ assert "rite-uninstall removes the new names and the old, the kept copies and it
     && [ -z \"\$(ls -A '${ins}/bin')\" ] && ! test -e '${ins}/home/.local/share/applications/riteui.desktop'"
 rm -rf "${ins}"
 
+echo "install.sh puts its folder on the PATH (ticket 438):"
+pa="$(mktemp -d)"
+mkdir -p "${pa}/home"
+python3 - "${pa}/release.zip" "${RITE}" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    info = zipfile.ZipInfo("rite")
+    info.external_attr = 0o100755 << 16
+    with open(sys.argv[2], "rb") as f:
+        z.writestr(info, f.read())
+PYZIP
+pa_install() { # shell  extra install.sh arguments...
+  local shell="$1"; shift
+  env -u ZDOTDIR SHELL="${shell}" HOME="${pa}/home" XDG_DATA_HOME="${pa}/home/.local/share" \
+    XDG_CONFIG_HOME="${pa}/home/.config" XDG_STATE_HOME="${pa}/home/.local/state" \
+    bash "${ROOT}/install.sh" --dir "${pa}/home/bin" --zip "${pa}/release.zip" "$@"
+}
+# No newline at the end: the added line must not join the last one.
+printf 'alias ll=ls' > "${pa}/home/.zshrc"
+pa_install /bin/zsh >/dev/null 2>&1
+pa_install /bin/zsh >/dev/null 2>&1
+assert "a new zsh finds rite's folder, added once, after what was there" \
+  bash -c "[ \"\$(grep -c 'added by KanRite' '${pa}/home/.zshrc')\" = 1 ] \
+    && grep -qx 'alias ll=ls' '${pa}/home/.zshrc' \
+    && [ \"\$(HOME='${pa}/home' bash -c '. \"\$HOME/.zshrc\" 2>/dev/null; command -v rite')\" = '${pa}/home/bin/rite' ]"
+env -u ZDOTDIR HOME="${pa}/home" XDG_DATA_HOME="${pa}/home/.local/share" "${pa}/home/bin/rite-uninstall" --yes >/dev/null 2>&1
+assert "rite-uninstall takes the line out again, and only that" \
+  bash -c "[ \"\$(cat '${pa}/home/.zshrc')\" = 'alias ll=ls' ]"
+rm -f "${pa}/home/.zshrc"
+out="$(pa_install /bin/zsh --no-modify-path 2>&1)"
+assert "--no-modify-path touches no startup file and prints the line instead" \
+  bash -c "! test -e '${pa}/home/.zshrc' && printf '%s' \"\$1\" | grep -q 'export PATH='" _ "${out}"
+rm -rf "${pa}"
+
 echo "the machine folders move from agile-md to kanrite (ticket 310):"
 mv_home="$(mktemp -d)"
 mkdir -p "${mv_home}/config/agile-md" "${mv_home}/state/agile-md" "${mv_home}/data/agile-md/speech"
