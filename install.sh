@@ -2,11 +2,13 @@
 #
 # KanRite installer — install the `rite` command onto your PATH.
 #
-#   ./install.sh [--dir DIR] [--version vX.Y.Z] [--from-source]
+#   ./install.sh [--dir DIR] [--version vX.Y.Z] [--from-source] [--no-modify-path]
 #   curl -fsSL https://raw.githubusercontent.com/oberiworks-open/rite/v5/install.sh | bash
 #   ... | bash -s -- --uninstall [--all] [--yes]      (or run rite-uninstall)
 #
-# Default target directory: /usr/local/bin if writable, else ~/bin.
+# Default target directory: /usr/local/bin if writable, else ~/bin. When that
+# folder isn't on your PATH (~/bin on a Mac), a line adding it goes into your
+# shell's startup file (ticket 438); --no-modify-path leaves those alone.
 # Downloads the prebuilt binaries for your platform from the GitHub release.
 # Run from a clone with cargo installed, it builds from source instead
 # (CONTRIBUTING.md). On a system the release doesn't cover (another OS or
@@ -36,6 +38,7 @@ VERSION="latest"
 FROM_SOURCE=0
 UNINSTALL=0
 UNINSTALL_ARGS=()
+MODIFY_PATH=1
 # A release zip on disk instead of a download (tests/test.sh, ticket 312).
 ZIP=""
 
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
     --from-source) FROM_SOURCE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --zip) ZIP="$2"; shift 2 ;;
+    --no-modify-path) MODIFY_PATH=0; shift ;;
     --all|--yes) UNINSTALL_ARGS+=("$1"); shift ;;
     *) shift ;;
   esac
@@ -222,6 +226,58 @@ check_system() {
   fi
 }
 
+# The startup file a new terminal of the user's shell reads; nothing for a
+# shell this doesn't know.
+shell_profile() {
+  case "$(basename "${SHELL:-}")" in
+    zsh) printf '%s' "${ZDOTDIR:-${HOME}}/.zshrc" ;;
+    bash)
+      # A Mac's terminals start login shells, which read only the first of
+      # these: making .bash_profile would hide an existing .profile.
+      if [ "$(uname -s)" != "Darwin" ]; then
+        printf '%s' "${HOME}/.bashrc"
+      elif [ ! -e "${HOME}/.bash_profile" ] && [ -e "${HOME}/.profile" ]; then
+        printf '%s' "${HOME}/.profile"
+      else
+        printf '%s' "${HOME}/.bash_profile"
+      fi ;;
+    fish) printf '%s' "${XDG_CONFIG_HOME:-${HOME}/.config}/fish/config.fish" ;;
+  esac
+}
+
+# Puts DIR on the PATH of new terminals when it isn't on it now (ticket 438):
+# without this, `rite` isn't found after installing into ~/bin on a Mac. The
+# line ends with a marker, which is how rite-uninstall finds it again.
+add_to_path() {
+  case ":${PATH}:" in *":${DIR}:"*) return 0 ;; esac
+  local dir profile line
+  dir="$(cd "${DIR}" && pwd)"
+  profile="$(shell_profile)"
+  if [ "$(basename "${SHELL:-}")" = "fish" ]; then
+    line="set -gx PATH \"${dir}\" \$PATH  # added by KanRite's installer"
+  else
+    line="export PATH=\"${dir}:\$PATH\"  # added by KanRite's installer"
+  fi
+  # A folder name the shell would read as more than text is left to the user.
+  case "${dir}" in *[\"\$\`\\]*) profile="" ;; esac
+  if [ "${MODIFY_PATH}" = "1" ] && [ -n "${profile}" ]; then
+    if grep -qxF -- "${line}" "${profile}" 2>/dev/null; then
+      printf '%s already adds %s to your PATH: open a new terminal to use it.\n' "${profile}" "${dir}"
+      return 0
+    fi
+    # On a line of its own, even if the file's last one has no newline.
+    if mkdir -p "$(dirname "${profile}")" 2>/dev/null \
+      && { [ -z "$(tail -c 1 "${profile}" 2>/dev/null)" ] || echo >> "${profile}"; } 2>/dev/null \
+      && { printf '%s\n' "${line}" >> "${profile}"; } 2>/dev/null; then
+      printf 'Added %s to your PATH, in %s.\n' "${dir}" "${profile}"
+      printf 'Open a new terminal before running rite.\n'
+      return 0
+    fi
+  fi
+  echo "Note: ${dir} is not on your PATH. Add this to your shell profile:"
+  echo "      ${line%  #*}"
+}
+
 # The uninstaller for an install into BIN, with the launcher under DATA:
 # one script, written beside rite as rite-uninstall, and also what
 # `install.sh --uninstall` runs.
@@ -275,6 +331,21 @@ done
 # What `rite update` keeps for --rollback, under either name.
 for name in rite riteui amd amdui; do
   rm -f "${BIN}/${name}.previous"
+done
+# The PATH line the installer added for this folder (ticket 438), and no other.
+for profile in "${ZDOTDIR:-${HOME}}/.zshrc" "${HOME}/.zshrc" "${HOME}/.bash_profile" \
+  "${HOME}/.bashrc" "${HOME}/.profile" "${XDG_CONFIG_HOME:-${HOME}/.config}/fish/config.fish"; do
+  [ -f "${profile}" ] || continue
+  for line in "export PATH=\"${BIN}:\$PATH\"  # added by KanRite's installer" \
+    "set -gx PATH \"${BIN}\" \$PATH  # added by KanRite's installer"; do
+    grep -qxF -- "${line}" "${profile}" || continue
+    # Written back into the same file, so a link or its permissions stay.
+    rest="$(mktemp)"
+    grep -vxF -- "${line}" "${profile}" > "${rest}" || true
+    cat "${rest}" > "${profile}"
+    rm -f "${rest}"
+    removed="${removed}  the PATH line in ${profile}"$'\n'
+  done
 done
 for app in riteui amdui; do for file in applications/${app}.desktop icons/hicolor/scalable/apps/${app}.svg \
   icons/hicolor/32x32/apps/${app}.png icons/hicolor/128x128/apps/${app}.png \
@@ -480,11 +551,7 @@ chmod +x "${DIR}/rite-uninstall"
 rm -f "${DIR}/amd-uninstall"
 link_old_names
 echo "To uninstall later:  ${DIR}/rite-uninstall"
-case ":${PATH}:" in
-  *":${DIR}:"*) ;;
-  *) echo "Note: ${DIR} is not on your PATH. Add this to your shell profile:"
-     echo "      export PATH=\"${DIR}:\$PATH\"" ;;
-esac
+add_to_path
 echo "Then start a project, from the folder you keep projects in:"
 echo "  rite init my-project      (or rite join my-project for a team's)"
 if [ -x "${DIR}/riteui" ]; then
