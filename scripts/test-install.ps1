@@ -115,8 +115,11 @@ Check 'rite update --rollback works run as the installed rite.exe, which is runn
 }
 Check 'rite update --rollback works while a running program holds rite.exe.old (ticket 437)' {
     # ping stands in for one started before an install moved it to .old.
-    Copy-Item -LiteralPath "$env:SystemRoot\System32\ping.exe" -Destination "$rite.old" -Force
-    $held = Start-Process -FilePath "$rite.old" -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+    # Started as an .exe and then renamed, as happens to a real one.
+    $stand = Join-Path $dir 'held.exe'
+    Copy-Item -LiteralPath "$env:SystemRoot\System32\ping.exe" -Destination $stand
+    $held = Start-Process -FilePath $stand -ArgumentList '-n', '60', '127.0.0.1' -PassThru -WindowStyle Hidden
+    Move-Item -LiteralPath $stand -Destination "$rite.old" -Force
     try {
         # Back to the real rite, which can roll back; then it does.
         Copy-Item -LiteralPath $rite -Destination (Join-Path $work 'pretend.exe') -Force
