@@ -605,7 +605,15 @@ disagree.
   working. Only `rite` and `riteui` are written, each to a temporary file
   beside it and then renamed over the old one; the old ones are kept as
   `rite.previous` and `riteui.previous`, and `rite update --rollback` puts
-  them back. Your projects, settings and locks are never opened.
+  them back. Your projects, settings and locks are never opened. On a Mac
+  the riteui replaced is the one inside KanRite.app.
+
+  **On a Mac** the installer puts the board in **KanRite.app**, in
+  Applications, or in the Applications folder in your home folder when your
+  account can't write there (Finder's sidebar doesn't show that one: open
+  it with Spotlight). `riteui` and `rite gui` open the same app. Running the
+  installer again gives an older install the app; `rite update` alone
+  doesn't. `rite-uninstall` removes it.
 
   If riteui's program is replaced while it's open (`rite update` in a
   terminal, the installer run again, a package manager), the bar says

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>KanRite</string>
+  <key>CFBundleDisplayName</key>
+  <string>KanRite</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.kanrite.riteui</string>
+  <key>CFBundleExecutable</key>
+  <string>riteui</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>KanRite listens only while you dictate, and turns your speech into text on this Mac.</string>
+</dict>
+</plist>

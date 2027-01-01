@@ -20,6 +20,10 @@
 # board's source build needs Trunk and the wasm32-unknown-unknown target (and
 # WebKitGTK on Linux), and is skipped with a note when they're missing.
 #
+# On a Mac, riteui goes into KanRite.app (ticket 444), in /Applications, or in
+# ~/Applications for an account that can't write there; the `riteui` beside
+# `rite` starts it.
+#
 # On Linux, installing riteui also installs its launcher entry and icon into
 # ~/.local/share ($XDG_DATA_HOME), which is where the dock and top bar take
 # the board's icon from (from the clone, or else fetched for the release).
@@ -120,6 +124,8 @@ running() {
 }
 
 RESTART=""
+# KanRite.app, when this install put riteui in one.
+APP=""
 
 # The 4.x names, kept through 5.x as symlinks to the new programs (ticket
 # 309), which say once a day that they're now rite and riteui. A symlink,
@@ -184,6 +190,93 @@ EOF
     update-desktop-database -q "${apps}" 2>/dev/null || true
   fi
   echo "Installed the riteui launcher -> ${apps}/riteui.desktop"
+}
+
+# Where the application's Info.plist and icon are: the release zip's, or the
+# clone's for a source build. Nothing for a release from before KanRite.app.
+app_parts() {
+  if [ "${METHOD:-}" = "source" ]; then
+    PLIST="${SELF}/crates/rite-ui/macos/Info.plist"
+    ICNS="${SELF}/crates/rite-ui/icons/icon.icns"
+  else
+    PLIST="${TMP}/KanRite.app/Contents/Info.plist"
+    ICNS="${TMP}/KanRite.app/Contents/Resources/icon.icns"
+  fi
+  [ -f "${PLIST}" ] && [ -f "${ICNS}" ]
+}
+
+# The application an install into DIR recorded in its uninstaller.
+recorded_app() {
+  [ -f "${DIR}/rite-uninstall" ] || return 0
+  sed -n 's/^# kanrite app: //p' "${DIR}/rite-uninstall" 2>/dev/null | head -n 1
+}
+
+# Whether APP can be removed or replaced: another account's can't.
+ours() { [ -w "$(dirname "$1")" ] && [ -w "$1/Contents" ]; }
+
+# On a Mac, moves riteui into KanRite.app and leaves a script in its place
+# that starts it (ticket 444). Sets APP to where it went. A failure leaves
+# riteui where it was, which works as it did before.
+install_app() {
+  local shared apps old stage version bin
+  APP=""
+  [ "$(uname -s)" = "Darwin" ] && [ -x "${DIR}/riteui" ] || return 0
+  old="$(recorded_app)"
+  if ! app_parts; then
+    # An older release: an application left behind would open another version.
+    if [ -n "${old}" ] && [ -d "${old}" ] && ours "${old}"; then
+      rm -rf "${old}"
+      echo "Removed ${old}: this release has no application."
+    fi
+    return 0
+  fi
+  # /Applications is the folder Finder shows as Applications, but only
+  # administrators can write it, and only the owner can replace a copy there.
+  # KANRITE_APPS_DIR stands in for it in the tests.
+  shared="${KANRITE_APPS_DIR:-/Applications}"
+  apps="${HOME}/Applications"
+  if [ -w "${shared}" ] && { [ ! -e "${shared}/KanRite.app" ] || ours "${shared}/KanRite.app"; }; then
+    apps="${shared}"
+  elif [ -e "${shared}/KanRite.app" ]; then
+    echo "Note: ${shared}/KanRite.app belongs to another account and is left as it is."
+  fi
+  version="$("${DIR}/rite" --version | awk '{print $NF}')"
+  bin="$(cd "${DIR}" && pwd)"
+  # Built beside where it goes, then swapped in whole.
+  stage="${apps}/.KanRite.$$.app"
+  if ! { mkdir -p "${stage}/Contents/MacOS" "${stage}/Contents/Resources" \
+    && cp "${DIR}/riteui" "${stage}/Contents/MacOS/riteui" \
+    && cp "${ICNS}" "${stage}/Contents/Resources/icon.icns" \
+    && sed "s/@VERSION@/${version}/g" "${PLIST}" > "${stage}/Contents/Info.plist" \
+    && printf '%s\n' "${bin}" > "${stage}/Contents/Resources/bin-dir"; }; then
+    rm -rf "${stage}"
+    printf "Note: couldn't make KanRite.app in %s; riteui is in %s only.\n" "${apps}" "${DIR}" >&2
+    return 0
+  fi
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "${stage}" >/dev/null 2>&1 \
+      || echo "Note: KanRite.app could not be signed." >&2
+  fi
+  rm -rf "${apps:?}/KanRite.app"
+  mv "${stage}" "${apps}/KanRite.app"
+  APP="${apps}/KanRite.app"
+  # Two copies would be easy to confuse.
+  for old in "${old}" "${HOME}/Applications/KanRite.app"; do
+    if [ -n "${old}" ] && [ "${old}" != "${APP}" ] && [ -d "${old}" ] && ours "${old}"; then
+      rm -rf "${old}"
+      echo "Removed the older copy in $(dirname "${old}")."
+    fi
+  done
+  printf '#!/usr/bin/env bash\n# Starts riteui in KanRite.app (ticket 444).\nexec %q "$@"\n' \
+    "${APP}/Contents/MacOS/riteui" > "${DIR}/.riteui.new.$$"
+  chmod +x "${DIR}/.riteui.new.$$"
+  mv -f "${DIR}/.riteui.new.$$" "${DIR}/riteui"
+  echo "Installed KanRite.app -> ${APP}"
+  # Finder's sidebar doesn't show the home folder's, so say how to find it.
+  if [ "${apps}" = "${HOME}/Applications" ]; then
+    echo "Open it with Spotlight (Command-Space), or from the Applications folder in your home folder."
+  fi
+  echo "If KanRite is open, quit it and open it again."
 }
 
 # The launcher's icons for the installed release, from the repository at its
@@ -282,7 +375,7 @@ add_to_path() {
 # one script, written beside rite as rite-uninstall, and also what
 # `install.sh --uninstall` runs.
 uninstaller() {
-  local bin="$1" data="$2" method="${3:-}"
+  local bin="$1" data="$2" method="${3:-}" app="${4:-}"
   cat <<HEAD
 #!/usr/bin/env bash
 # KanRite's uninstaller, written by its installer (ticket 242).
@@ -290,14 +383,18 @@ uninstaller() {
 #
 #   rite-uninstall [--all] [--yes]
 #
-# Removes rite, riteui, this script and riteui's launcher and icons. Then asks
-# whether to remove your KanRite settings and data too (--all: yes without
-# asking; --yes: never asks, so with no --all they stay). Your projects (the
-# tickets, documents and ideas in your git repositories) are never touched.
+# Removes rite, riteui, this script, KanRite.app on a Mac and riteui's
+# launcher and icons. Then asks whether to remove your KanRite settings and
+# data too (--all: yes without asking; --yes: never asks, so with no --all
+# they stay). Your projects (the tickets, documents and ideas in your git
+# repositories) are never touched.
 set -euo pipefail
 BIN=$(printf '%q' "${bin}")
 DATA=$(printf '%q' "${data}")
+APP=$(printf '%q' "${app}")
 HEAD
+  # Read by `rite update`, which updates the riteui inside it.
+  [ -z "${app}" ] || printf '# kanrite app: %s\n' "${app}"
   cat <<'BODY'
 ALL=0
 ASK=1
@@ -305,7 +402,7 @@ for arg in "$@"; do
   case "${arg}" in
     --all) ALL=1 ;;
     --yes) ASK=0 ;;
-    -h|--help) sed -n '4,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '4,11p' "$0"; exit 0 ;;
   esac
 done
 
@@ -352,6 +449,19 @@ for app in riteui amdui; do for file in applications/${app}.desktop icons/hicolo
   icons/hicolor/256x256/apps/${app}.png; do
   if [ -e "${DATA}/${file}" ]; then gone "${DATA}/${file}"; fi
 done; done
+# KanRite.app (ticket 444), from either folder, when this install had one.
+# Another account's can't be removed, and is said to be left.
+if [ -n "${APP}" ]; then
+  for app in "${APP}" "${KANRITE_APPS_DIR:-/Applications}/KanRite.app" "${HOME}/Applications/KanRite.app"; do
+    [ -d "${app}" ] || continue
+    if [ -w "$(dirname "${app}")" ] && [ -w "${app}/Contents" ]; then
+      rm -rf "${app}" && removed="${removed}  ${app}"$'\n'
+    elif [ "${app}" != "${noted:-}" ]; then
+      printf "Note: %s belongs to another account and is left as it is.\n" "${app}"
+      noted="${app}"
+    fi
+  done
+fi
 if [ -d "${DATA}/applications" ] && command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database -q "${DATA}/applications" 2>/dev/null || true
 fi
@@ -504,7 +614,7 @@ check_board_libraries() {
 
 if [ "${UNINSTALL}" = "1" ]; then
   TMP="$(mktemp -d)"
-  uninstaller "${DIR}" "${XDG_DATA_HOME:-${HOME}/.local/share}" > "${TMP}/rite-uninstall"
+  uninstaller "${DIR}" "${XDG_DATA_HOME:-${HOME}/.local/share}" "" "$(recorded_app)" > "${TMP}/rite-uninstall"
   bash "${TMP}/rite-uninstall" "${UNINSTALL_ARGS[@]+"${UNINSTALL_ARGS[@]}"}"
   exit
 fi
@@ -543,8 +653,9 @@ if [ -f "${DIR}/riteui" ]; then
   chmod +x "${DIR}/riteui"
   echo "Installed riteui -> ${DIR}/riteui   (the desktop board)"
   install_launcher
+  install_app
 fi
-uninstaller "${DIR}" "${XDG_DATA_HOME:-${HOME}/.local/share}" "${METHOD:-unknown}" > "${DIR}/rite-uninstall"
+uninstaller "${DIR}" "${XDG_DATA_HOME:-${HOME}/.local/share}" "${METHOD:-unknown}" "${APP}" > "${DIR}/rite-uninstall"
 chmod +x "${DIR}/rite-uninstall"
 # A 4.x install's uninstaller, amd-uninstall (ticket 312): replaced by
 # rite-uninstall, which removes the old names as well.
