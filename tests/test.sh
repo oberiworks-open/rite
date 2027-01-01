@@ -3189,6 +3189,52 @@ assert "--no-modify-path touches no startup file and prints the line instead" \
   bash -c "! test -e '${pa}/home/.zshrc' && printf '%s' \"\$1\" | grep -q 'export PATH='" _ "${out}"
 rm -rf "${pa}"
 
+echo "on a Mac, riteui goes into KanRite.app (ticket 444):"
+mac="$(mktemp -d)"
+mkdir -p "${mac}/home" "${mac}/shared" "${mac}/fake"
+# A pretend Mac, so this runs everywhere: uname says Darwin.
+printf '#!/bin/sh\ncase "$1" in -m) echo x86_64 ;; *) echo Darwin ;; esac\n' > "${mac}/fake/uname"
+printf '#!/bin/sh\nexit 0\n' > "${mac}/fake/codesign"
+chmod +x "${mac}/fake/uname" "${mac}/fake/codesign"
+python3 - "${mac}/release.zip" "${ROOT}/crates/rite-ui" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for name in ("rite", "riteui"):
+        info = zipfile.ZipInfo(name)
+        info.external_attr = 0o100755 << 16
+        z.writestr(info, '#!/bin/sh\necho "%s 9.9.9"\n' % name)
+    z.write(sys.argv[2] + "/macos/Info.plist", "KanRite.app/Contents/Info.plist")
+    z.write(sys.argv[2] + "/icons/icon.icns", "KanRite.app/Contents/Resources/icon.icns")
+PYZIP
+in_mac() {
+  env PATH="${mac}/fake:${PATH}" HOME="${mac}/home" KANRITE_APPS_DIR="${mac}/shared" \
+    XDG_DATA_HOME="${mac}/home/.local/share" XDG_CONFIG_HOME="${mac}/home/.config" \
+    XDG_STATE_HOME="${mac}/home/.local/state" "$@"
+}
+mac_install() { in_mac bash "${ROOT}/install.sh" --dir "${mac}/home/bin" --zip "${mac}/release.zip" --no-modify-path; }
+app="${mac}/shared/KanRite.app"
+mac_install >/dev/null 2>&1
+assert "the app goes in Applications, with its icon, version and the folder rite is in" \
+  bash -c "test -x '${app}/Contents/MacOS/riteui' && test -f '${app}/Contents/Resources/icon.icns' \
+    && grep -q '<string>9.9.9</string>' '${app}/Contents/Info.plist' \
+    && [ \"\$(cat '${app}/Contents/Resources/bin-dir')\" = '${mac}/home/bin' ] \
+    && grep -qx '# kanrite app: ${app}' '${mac}/home/bin/rite-uninstall'"
+assert "riteui beside rite starts the one in the app" \
+  bash -c "'${mac}/home/bin/riteui' --version | grep -qx 'riteui 9.9.9' && grep -q 'KanRite.app' '${mac}/home/bin/riteui'"
+in_mac "${mac}/home/bin/rite-uninstall" --yes >/dev/null 2>&1
+assert "rite-uninstall removes the app" bash -c "! test -e '${app}' && ! test -e '${mac}/home/bin/riteui'"
+# Applications that this account can't write (as for a standard user).
+if [ "$(id -u)" != 0 ]; then
+  chmod a-w "${mac}/shared"
+  out="$(mac_install 2>&1)"
+  assert "without write access to Applications, it goes in the home folder's, and says how to open it" \
+    bash -c "test -x '${mac}/home/Applications/KanRite.app/Contents/MacOS/riteui' && printf '%s' \"\$1\" | grep -q Spotlight" _ "${out}"
+  in_mac bash "${ROOT}/install.sh" --uninstall --dir "${mac}/home/bin" --yes >/dev/null 2>&1
+  assert "install.sh --uninstall removes it from there" bash -c "! test -e '${mac}/home/Applications/KanRite.app'"
+  chmod u+w "${mac}/shared"
+fi
+rm -rf "${mac}"
+
 echo "the machine folders move from agile-md to kanrite (ticket 310):"
 mv_home="$(mktemp -d)"
 mkdir -p "${mv_home}/config/agile-md" "${mv_home}/state/agile-md" "${mv_home}/data/agile-md/speech"

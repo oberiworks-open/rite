@@ -154,7 +154,17 @@ jobs:
           # doesn't need them.
           cp "${stage}/rite" "${stage}/amd"
           cp "${stage}/riteui" "${stage}/amdui"
-          (cd "${stage}" && zip -q "${GITHUB_WORKSPACE}/amd-${{ matrix.target }}.zip" rite riteui amd amdui)
+          files=(rite riteui amd amdui)
+          # A Mac's zip carries KanRite.app's Info.plist and icon (ticket
+          # 444). install.sh puts riteui inside and signs it, so the zip
+          # doesn't hold a second copy.
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            mkdir -p "${stage}/KanRite.app/Contents/Resources"
+            cp crates/rite-ui/macos/Info.plist "${stage}/KanRite.app/Contents/"
+            cp crates/rite-ui/icons/icon.icns "${stage}/KanRite.app/Contents/Resources/"
+            files+=(KanRite.app)
+          fi
+          (cd "${stage}" && zip -qr "${GITHUB_WORKSPACE}/amd-${{ matrix.target }}.zip" "${files[@]}")
           unzip -l "amd-${{ matrix.target }}.zip"
 
       # The Windows runners have no zip in their bash.
