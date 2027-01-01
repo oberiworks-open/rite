@@ -11,6 +11,8 @@ pub mod console;
 mod dock_icon;
 mod documents;
 mod exe_watch;
+#[cfg(any(target_os = "macos", test))]
+pub mod login_path;
 mod speech;
 mod terminal;
 mod updates;

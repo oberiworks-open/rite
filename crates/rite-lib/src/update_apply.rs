@@ -213,9 +213,77 @@ pub enum Install {
     Unmanaged { why: String, reinstall: bool },
 }
 
+/// The line in [`MARKER`] naming the Mac application the installer made
+/// (ticket 444), which holds riteui; `rite_dir/riteui` only starts it.
+pub const APP_LINE: &str = "# kanrite app: ";
+
+/// The folder `rite` is in, for a riteui running from inside KanRite.app:
+/// the installer writes it in the app's `Contents/Resources/bin-dir`.
+fn app_bin_dir(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+        return None;
+    }
+    let text = crate::eol::read(contents.join("Resources/bin-dir")).ok()?;
+    let dir = text.lines().next()?;
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
+}
+
+/// The application the install in `dir` has its riteui in, if it's there.
+fn app_in(dir: &Path) -> Option<PathBuf> {
+    let text = crate::eol::read(marker_in(dir)).ok()?;
+    let app = PathBuf::from(text.lines().find_map(|l| l.strip_prefix(APP_LINE))?.trim());
+    app.join("Contents/MacOS/riteui").is_file().then_some(app)
+}
+
+/// Where `bin` is installed: riteui inside the application when there is one.
+fn live_path(dir: &Path, app: Option<&Path>, bin: &str) -> PathBuf {
+    match app {
+        Some(app) if bin == "riteui" => app.join("Contents/MacOS/riteui"),
+        _ => dir.join(file_name(bin)),
+    }
+}
+
+/// After riteui in `app` changed: the version Finder shows, and the ad hoc
+/// signature over the whole application. Neither failing stops it running,
+/// so neither fails the update.
+fn refresh_app(app: &Path, version: Option<&str>) {
+    let plist = app.join("Contents/Info.plist");
+    if let Some(version) = version
+        && let Ok(text) = fs::read_to_string(&plist)
+    {
+        let _ = fs::write(&plist, with_version(&text, version));
+    }
+    if cfg!(target_os = "macos") {
+        let _ = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app)
+            .output();
+    }
+}
+
+/// `plist` with both version strings set to `version`.
+fn with_version(plist: &str, version: &str) -> String {
+    let mut next_is_version = false;
+    let mut out = String::new();
+    for line in plist.split_inclusive('\n') {
+        match line.split_once("<string>") {
+            Some((indent, _)) if next_is_version => {
+                out.push_str(&format!("{indent}<string>{version}</string>\n"));
+            }
+            _ => out.push_str(line),
+        }
+        next_is_version = line.contains("<key>CFBundleShortVersionString</key>")
+            || line.contains("<key>CFBundleVersion</key>");
+    }
+    out
+}
+
 /// Judges the install that `exe` (the running `rite` or `riteui`) belongs to.
 pub fn install_dir(exe: &Path) -> Install {
-    let Some(dir) = exe.parent() else {
+    let from_app = app_bin_dir(exe);
+    let Some(dir) = from_app.as_deref().or_else(|| exe.parent()) else {
         return Install::Unmanaged {
             why: "couldn't tell where rite is installed".into(),
             reinstall: true,
@@ -388,6 +456,7 @@ fn apply_one(
     progress(Step::Installing(version));
     // Written beside the live ones (same file system, so the rename is
     // atomic) and each run once before anything is replaced.
+    let app = app_in(dir);
     let mut ready = Vec::new();
     let cleanup = |ready: &[(String, PathBuf)]| {
         for (_, tmp) in ready {
@@ -396,7 +465,8 @@ fn apply_one(
     };
     for (bin, data) in &files {
         // Ending `.exe` on Windows, which runs nothing else.
-        let tmp = dir.join(format!(
+        let live = live_path(dir, app.as_deref(), bin);
+        let tmp = live.with_file_name(format!(
             ".{bin}.new-{}{}",
             std::process::id(),
             std::env::consts::EXE_SUFFIX
@@ -415,19 +485,29 @@ fn apply_one(
         }
     }
     for (bin, tmp) in &ready {
-        let live = dir.join(file_name(bin));
+        let live = live_path(dir, app.as_deref(), bin);
         let previous = dir.join(format!("{}.previous", file_name(bin)));
-        if live.exists() {
+        // Out of the application it is copied: nothing extra goes inside
+        // it, and it may be on another file system.
+        let in_app = live.parent() != Some(dir);
+        if in_app {
+            fs::copy(&live, &previous).with_context(|| format!("keeping {}", live.display()))?;
+        } else if live.exists() {
             keep_previous(&live, &previous)?;
         }
         if let Err(err) = fs::rename(tmp, &live) {
             // Put the old one back: a failure here must leave it working.
-            let _ = fs::rename(&previous, &live);
+            if !in_app {
+                let _ = fs::rename(&previous, &live);
+            }
             cleanup(&ready);
             return Err(err).with_context(|| format!("installing {}", live.display()));
         }
     }
     refresh_old_copies(dir);
+    if let Some(app) = &app {
+        refresh_app(app, Some(&version.to_string()));
+    }
     progress(Step::Installed(version));
     Ok(())
 }
@@ -558,14 +638,42 @@ fn put_back(previous: &Path, live: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Moves `previous` into an application over `live`, by a copy beside it and
+/// a rename, so it works across file systems and stays atomic.
+fn put_in_app(previous: &Path, live: &Path) -> Result<()> {
+    let restoring = || format!("restoring {}", previous.display());
+    let tmp = live.with_file_name(format!(".riteui.back-{}", std::process::id()));
+    if let Err(err) = fs::copy(previous, &tmp).and_then(|_| fs::rename(&tmp, live)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(restoring);
+    }
+    let _ = fs::remove_file(previous);
+    Ok(())
+}
+
 /// Puts the previous `rite` and `riteui` back (`rite update --rollback`),
 /// returning which. The rolled-back-from ones are removed.
 pub fn rollback(dir: &Path) -> Result<Vec<String>> {
     let mut restored = Vec::new();
+    let app = app_in(dir);
     for bin in BINARIES {
         let previous = dir.join(format!("{}.previous", file_name(bin)));
         if previous.exists() {
-            put_back(&previous, &dir.join(file_name(bin)))?;
+            let live = live_path(dir, app.as_deref(), bin);
+            if live.parent() == Some(dir) {
+                put_back(&previous, &live)?;
+            } else {
+                put_in_app(&previous, &live)?;
+                if let Some(app) = &app {
+                    let version = version_output(&live).ok().and_then(|out| {
+                        String::from_utf8_lossy(&out.stdout)
+                            .split_whitespace()
+                            .nth(1)
+                            .map(str::to_string)
+                    });
+                    refresh_app(app, version.as_deref());
+                }
+            }
             restored.push(bin.to_string());
         }
     }
@@ -1097,5 +1205,96 @@ mod tests {
         let releases = crate::update::parse_releases(json).unwrap();
         assert_eq!(releases[0].assets[0].sha256, "abc123");
         assert_eq!(releases[0].assets[0].url, "https://x/rite.zip");
+    }
+
+    /// A release install whose riteui is in an application, as install.sh
+    /// leaves it on a Mac (ticket 444).
+    #[cfg(unix)]
+    fn app_install() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bin");
+        let app = root.path().join("Applications/KanRite.app");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+        let script = |says: &str| format!("#!/bin/sh\necho \"{says}\"\n");
+        write_executable(&dir.join("rite"), script("rite 4.6.0").as_bytes()).unwrap();
+        write_executable(&dir.join("riteui"), b"#!/bin/sh\nstarts the app\n").unwrap();
+        write_executable(
+            &app.join("Contents/MacOS/riteui"),
+            script("riteui 4.6.0").as_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            app.join("Contents/Info.plist"),
+            "  <key>CFBundleShortVersionString</key>\n  <string>4.6.0</string>\n",
+        )
+        .unwrap();
+        fs::write(
+            app.join("Contents/Resources/bin-dir"),
+            format!("{}\n", dir.display()),
+        )
+        .unwrap();
+        fs::write(
+            dir.join(MARKER),
+            format!("{RELEASE_INSTALL}\n{APP_LINE}{}\n", app.display()),
+        )
+        .unwrap();
+        (root, dir, app)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_riteui_in_the_application_belongs_to_the_install_it_names() {
+        let (_root, dir, app) = app_install();
+        assert_eq!(
+            install_dir(&app.join("Contents/MacOS/riteui")),
+            Install::Managed(dir)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_and_a_rollback_change_the_riteui_in_the_application() {
+        let (_root, dir, app) = app_install();
+        let inside = app.join("Contents/MacOS/riteui");
+        let (releases, fake) = published(&["4.7.0"], None);
+        let applied = apply(
+            &dir,
+            Version::parse("4.6.0").unwrap(),
+            &releases,
+            &fake,
+            &mut |_| {},
+        );
+        assert_eq!(applied.failed, None);
+        let says = |p: &Path| String::from_utf8(version_output(p).unwrap().stdout).unwrap();
+        assert_eq!(says(&inside).trim(), "riteui 4.7.0");
+        // The script that starts the app is left as it is.
+        assert!(
+            fs::read_to_string(dir.join("riteui"))
+                .unwrap()
+                .contains("starts the app")
+        );
+        assert!(
+            fs::read_to_string(app.join("Contents/Info.plist"))
+                .unwrap()
+                .contains("4.7.0")
+        );
+        assert_eq!(fs::read_dir(app.join("Contents/MacOS")).unwrap().count(), 1);
+
+        assert_eq!(rollback(&dir).unwrap(), ["rite", "riteui"]);
+        assert_eq!(says(&inside).trim(), "riteui 4.6.0");
+        assert!(!dir.join("riteui.previous").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_application_that_was_thrown_away_leaves_riteui_beside_rite() {
+        let (_root, dir, app) = app_install();
+        fs::remove_dir_all(&app).unwrap();
+        assert_eq!(
+            live_path(&dir, app_in(&dir).as_deref(), "riteui"),
+            dir.join("riteui")
+        );
     }
 }

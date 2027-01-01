@@ -1,6 +1,7 @@
-//! The Dock icon on macOS (ticket 400). riteui is installed as a bare program,
-//! not an app bundle, so macOS has nowhere to read an icon from and shows a
-//! generic one. The program hands it its own.
+//! The Dock icon on macOS (ticket 400). The installer puts riteui in
+//! KanRite.app (ticket 444), which has its own icon; a build run from a
+//! clone is a bare program, so macOS has nowhere to read an icon from and
+//! shows a generic one. The program hands it its own.
 
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSImage};

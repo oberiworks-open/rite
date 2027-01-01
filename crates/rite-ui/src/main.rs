@@ -37,6 +37,12 @@ fn main() -> ExitCode {
     } else {
         rite_ui::console::attach_parent();
     }
+    // Opened from Finder, the PATH is the bare one (ticket 444).
+    // SAFETY: nothing has started a thread yet.
+    #[cfg(target_os = "macos")]
+    unsafe {
+        rite_ui::login_path::adopt();
+    }
     // Run as `amdui`, the shim of the old name (ticket 309): said once a day.
     rite_lib::renamed::when_run_by_old_name();
     // The machine folders' new name (ticket 310), once.
